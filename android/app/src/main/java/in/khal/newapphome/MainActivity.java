@@ -9,15 +9,20 @@ import android.view.*;
 import android.webkit.*;
 import android.widget.*;
 import org.json.*;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.concurrent.ConcurrentHashMap;
+import java.io.IOException;
 import java.util.*;
 
 public class MainActivity extends Activity {
+ private static final String HOME_ORIGIN = "https://appassets.androidplatform.net";
  LinearLayout root, panel;
  WebView home, site;
- TextView address;
+ TextView address, expandButton;
  SharedPreferences prefs;
  Map<String,ComponentName> targets=new HashMap<>();
+ private final Map<String, byte[]> appIcons = new ConcurrentHashMap<>();
  int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  public void onCreate(Bundle state){
   super.onCreate(state);
@@ -26,6 +31,14 @@ public class MainActivity extends Activity {
   root=new LinearLayout(this);
   root.setOrientation(1);
   root.setBackgroundColor(0xff122040);
+  if (android.os.Build.VERSION.SDK_INT >= 35) {
+   root.setOnApplyWindowInsetsListener((view, insets) -> {
+    android.graphics.Insets safe = insets.getInsets(
+        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+    view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+    return insets;
+   });
+  }
   setContentView(root);
   panel=new LinearLayout(this);
   panel.setOrientation(1);
@@ -43,10 +56,11 @@ public class MainActivity extends Activity {
    TextView b=new TextView(this);
    b.setText(action); b.setTextColor(Color.WHITE); b.setGravity(17);
    bar.addView(b,dp(action.equals("Expand")?72:48),-1);
+   if(action.equals("Expand"))expandButton=b;
    b.setOnClickListener(v->{
     if(action.equals("↻"))site.reload();
     else if(action.equals("×"))show("");
-    else {boolean expand=home.getVisibility()==0; home.setVisibility(expand?8:0); panel.getLayoutParams().height=expand?-1:getResources().getDisplayMetrics().heightPixels/3; b.setText(expand?"Collapse":"Expand");panel.requestLayout();}
+    else setWebsiteExpanded(home.getVisibility()==View.VISIBLE);
    });
   }
   site=new WebView(this);
@@ -64,16 +78,51 @@ public class MainActivity extends Activity {
   home=new WebView(this);
   home.getSettings().setJavaScriptEnabled(true);
   home.getSettings().setDomStorageEnabled(true);
-  home.getSettings().setBlockNetworkLoads(true);
-  home.setWebViewClient(new WebViewClient(){public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){return true;}});
+  home.getSettings().setAllowFileAccess(false);
+  home.getSettings().setAllowContentAccess(false);
+  home.setWebViewClient(new WebViewClient(){
+   @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request){
+    return true;
+   }
+
+   @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request){
+    String url = request.getUrl().toString();
+    if (!url.startsWith(HOME_ORIGIN + "/")) return blockedHomeResource();
+    String path = request.getUrl().getPath().substring(1);
+    if (path.startsWith("icons/")) {
+     byte[] icon = appIcons.get(path.substring("icons/".length()));
+     return icon == null ? blockedHomeResource()
+         : new WebResourceResponse("image/png", null, new ByteArrayInputStream(icon));
+    }
+    if (!path.equals("index.html") && !path.matches("assets/[a-zA-Z0-9_.-]+")) return blockedHomeResource();
+    String mime = "text/html";
+    if (path.endsWith(".js")) mime = "text/javascript";
+    if (path.endsWith(".css")) mime = "text/css";
+    try {
+     return new WebResourceResponse(mime, "UTF-8", getAssets().open(path));
+    } catch (IOException ignored) {
+     return blockedHomeResource();
+    }
+   }
+  });
   home.addJavascriptInterface(new Bridge(),"Android");
   root.addView(home,new LinearLayout.LayoutParams(-1,0,1));
-  home.loadUrl("file:///android_asset/index.html");
+  home.loadUrl(HOME_ORIGIN + "/index.html");
   show(prefs.getString("url",""));
+ }
+ private WebResourceResponse blockedHomeResource(){
+  return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
+      Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+ }
+ void setWebsiteExpanded(boolean expanded){
+  home.setVisibility(expanded ? View.GONE : View.VISIBLE);
+  panel.getLayoutParams().height=expanded ? -1 : getResources().getDisplayMetrics().heightPixels/3;
+  expandButton.setText(expanded ? "Collapse" : "Expand");
+  panel.requestLayout();
  }
  void show(String url){
   prefs.edit().putString("url",url).apply();
-  if(url.isEmpty()){home.setVisibility(0);panel.setVisibility(8);site.loadUrl("about:blank");}
+  if(url.isEmpty()){setWebsiteExpanded(false);panel.setVisibility(View.GONE);site.loadUrl("about:blank");}
   else {panel.setVisibility(0);site.loadUrl(url);}
  }
  void edit(){
@@ -101,7 +150,9 @@ public class MainActivity extends Activity {
      Drawable d=r.loadIcon(pm);Bitmap b=Bitmap.createBitmap(120,120,Bitmap.Config.ARGB_8888);
      d.setBounds(0,0,120,120);d.draw(new Canvas(b));
      ByteArrayOutputStream bytes=new ByteArrayOutputStream();b.compress(Bitmap.CompressFormat.PNG,100,bytes);
-     list.put(new JSONObject().put("id",id).put("name",r.loadLabel(pm).toString()).put("installed",pm.getPackageInfo(pkg,0).firstInstallTime).put("icon","data:image/png;base64,"+android.util.Base64.encodeToString(bytes.toByteArray(),2)));
+     String iconKey = Integer.toString(list.length());
+     appIcons.put(iconKey, bytes.toByteArray());
+     list.put(new JSONObject().put("id",id).put("name",r.loadLabel(pm).toString()).put("installed",pm.getPackageInfo(pkg,0).firstInstallTime).put("icon",HOME_ORIGIN + "/icons/" + iconKey));
     }catch(Exception ignored){}
    }return list.toString();
   }
